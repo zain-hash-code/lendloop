@@ -1,0 +1,14 @@
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    ports:
+      - "5678:5678"
+    environment:
+      - GENERIC_TIMEZONE=UTC
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false      # Code nodes read the secrets below from the environment
+      - NODE_FUNCTION_ALLOW_BUILTIN=crypto      # HMAC signing/verification in Code nodes
+      - LENDLOOP_TO_N8N_SECRET=${LENDLOOP_TO_N8N_SECRET}
+      - N8N_TO_LENDLOOP_SECRET=${N8N_TO_LENDLOOP_SECRET}
+      - LENDLOOP_CONVEX_SITE_URL=${LENDLOOP_CONVEX_SITE_URL}
+    volumes:
+      - ./n8n_data:/home/node/.n8n
