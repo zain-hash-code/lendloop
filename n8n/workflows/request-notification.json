@@ -1,0 +1,186 @@
+{
+  "name": "LendLoop - Request notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-loan-events",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1",
+      "name": "Loan event webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "lendloop-loan-events"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Verify the HMAC signature Convex put on this request.\n// The secret comes from the environment (docker-compose), never from this workflow.\nconst crypto = require('crypto');\nconst secret = $env.LENDLOOP_TO_N8N_SECRET;\nconst item = $input.first().json;\nconst headers = item.headers || {};\nconst ts = headers['x-lendloop-timestamp'] || '';\nconst sig = String(headers['x-lendloop-signature'] || '').replace(/^v1=/, '');\n// Convex sends compact JSON; re-serialising the parsed body reproduces the exact bytes signed.\nconst body = JSON.stringify(item.body);\nconst expected = crypto.createHmac('sha256', secret || '').update(`${ts}.${body}`).digest('hex');\nconst fresh = Math.abs(Date.now() / 1000 - Number(ts)) <= 300;\nconst valid = Boolean(secret) && fresh && sig.length === expected.length &&\n  crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));\nreturn [{ json: { valid, event: valid ? item.body : null } }];"
+      },
+      "id": "a2",
+      "name": "Verify signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.valid }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "a3",
+      "name": "Signature valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Drop events this workflow has already handled (Convex retries reuse the same eventId).\nconst seen = $getWorkflowStaticData('global');\nseen.events = seen.events || {};\nconst out = [];\nfor (const item of $input.all()) {\n  const id = item.json.event.eventId;\n  if (seen.events[id]) continue;\n  seen.events[id] = Date.now();\n  out.push({ json: item.json.event });\n}\n// Keep the store small: forget ids older than 14 days.\nconst cutoff = Date.now() - 14 * 86400000;\nfor (const [id, at] of Object.entries(seen.events)) if (at < cutoff) delete seen.events[id];\nreturn out;"
+      },
+      "id": "a4",
+      "name": "Skip duplicates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mock notification: log only what the message needs (first name, tool, dates, status).\n// Swap this node for Send Email / Slack / Discord with an n8n credential in production.\nconst messages = {\n  pending: (e) => `${e.recipient.name}, you have a new request to borrow your ${e.toolName} (${e.startDate} to ${e.endDate}).`,\n  approved: (e) => `${e.recipient.name}, your request for the ${e.toolName} was approved (${e.startDate} to ${e.endDate}).`,\n  declined: (e) => `${e.recipient.name}, your request for the ${e.toolName} was declined.`,\n  returned: (e) => `${e.recipient.name}, thanks for returning the ${e.toolName}.`,\n  cancelled: (e) => `${e.recipient.name}, a request for your ${e.toolName} was withdrawn.`,\n};\nreturn $input.all().map((item) => {\n  const e = item.json;\n  const text = (messages[e.status] || (() => `Update on ${e.toolName}: ${e.status}`))(e);\n  console.log(`[LendLoop notification] to=${e.recipient.email || 'no-email'} ${text}`);\n  return { json: { eventId: e.eventId, delivered: true } };\n});"
+      },
+      "id": "a5",
+      "name": "Notify user (mock)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"ok\": true } }}",
+        "options": {}
+      },
+      "id": "a6",
+      "name": "Respond 200",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"error\": \"invalid signature\" } }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "a7",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        420
+      ]
+    }
+  ],
+  "connections": {
+    "Loan event webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify signature": {
+      "main": [
+        [
+          {
+            "node": "Signature valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature valid?": {
+      "main": [
+        [
+          {
+            "node": "Skip duplicates",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip duplicates": {
+      "main": [
+        [
+          {
+            "node": "Notify user (mock)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify user (mock)": {
+      "main": [
+        [
+          {
+            "node": "Respond 200",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "errorWorkflow": "REPLACE_WITH_ERROR_WORKFLOW_ID"
+  },
+  "pinData": {}
+}
